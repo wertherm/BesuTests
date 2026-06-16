@@ -1,9 +1,9 @@
 # Sobe um node Hyperledger Besu em MODO DEV (uma blockchain nova, local).
 # Caracteristicas do modo dev:
-#   - mineracao automatica e instantanea (cada transacao vira um bloco)
+#   - mineracao instantanea (cada transacao vira um bloco) — exige --miner-enabled
 #   - gas gratis (--min-gas-price=0)
 #   - uma conta de teste ja pre-financiada (ver chave em hardhat.config.js)
-#   - chainId = 2018
+#   - chainId = 1337
 #
 # Pre-requisito: Docker instalado.
 # Subir:   docker compose -f besu/docker-compose.yml up
