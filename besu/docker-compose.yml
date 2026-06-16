@@ -1,0 +1,29 @@
+# Sobe um node Hyperledger Besu em MODO DEV (uma blockchain nova, local).
+# Caracteristicas do modo dev:
+#   - mineracao automatica e instantanea (cada transacao vira um bloco)
+#   - gas gratis (--min-gas-price=0)
+#   - uma conta de teste ja pre-financiada (ver chave em hardhat.config.js)
+#   - chainId = 2018
+#
+# Pre-requisito: Docker instalado.
+# Subir:   docker compose -f besu/docker-compose.yml up
+# Parar:   docker compose -f besu/docker-compose.yml down
+services:
+  besu:
+    image: hyperledger/besu:latest
+    container_name: besu-dev
+    ports:
+      - "8545:8545" # JSON-RPC HTTP (e o que o Hardhat usa)
+      - "8546:8546" # JSON-RPC WebSocket
+    command:
+      - --network=dev
+      - --min-gas-price=0
+      - --rpc-http-enabled
+      - --rpc-http-host=0.0.0.0
+      - --rpc-http-port=8545
+      - --rpc-http-cors-origins=all
+      - --rpc-http-api=ETH,NET,WEB3,ADMIN,TXPOOL,DEBUG
+      - --host-allowlist=*
+      - --rpc-ws-enabled
+      - --rpc-ws-host=0.0.0.0
+      - --rpc-ws-port=8546
