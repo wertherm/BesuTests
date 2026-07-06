@@ -85,32 +85,147 @@ npm run deploy:besu
 
 Anote os endereços impressos (ex.: `SimpleStorage implantado em: 0x...`).
 
-## 6. Interagir com o contrato no Besu
+## 6. Interagir com a rede: **Hardhat vs curl** (lado a lado)
+
+Esta é a parte central para *testar* a rede. Há **três formas** de conversar com
+o node Besu — todas apontam para o mesmo RPC (`http://127.0.0.1:8545`):
+
+| Forma | Comando | Quando usar |
+|---|---|---|
+| **Script Hardhat** | `npx hardhat run scripts/xxx.js --network besu` | fluxos repetíveis (deploy, testes automatizados) |
+| **Console Hardhat** | `npx hardhat console --network besu` | explorar de forma **interativa**, digitar comandos ao vivo |
+| **curl (JSON-RPC puro)** | `curl -X POST http://127.0.0.1:8545 ...` | entender o que acontece "por baixo", sem framework |
+
+O Hardhat/ethers fala em **nomes de função** (`contrato.get()`) e cuida de ABI,
+assinatura e gás para você. O curl fala o protocolo cru: **JSON-RPC** com
+**selectors** (os 4 primeiros bytes do `keccak256` da assinatura da função) e
+argumentos codificados em blocos de 32 bytes.
+
+### 6.0 O que dá para fazer com a rede (mapa de possibilidades)
+
+| Possibilidade | Hardhat / ethers | Método JSON-RPC (curl) |
+|---|---|---|
+| Consultar o node (chainId, bloco, saldo) | `ethers.provider.getBalance(...)` | `eth_chainId`, `eth_blockNumber`, `eth_getBalance` |
+| Listar contas disponíveis | `ethers.getSigners()` | `eth_accounts` |
+| **Deployar** um contrato | `getContractFactory(...).deploy()` | `eth_sendRawTransaction` (tx sem `to`) |
+| **Ler** estado (grátis, sem gás) | `contrato.get()` | `eth_call` |
+| **Escrever** estado (transação, gasta gás) | `contrato.set(42)` | `eth_sendRawTransaction` |
+| Ler metadados/saldos do token | `token.name()`, `token.balanceOf(a)` | `eth_call` |
+| Transferir tokens | `token.transfer(dest, valor)` | `eth_sendRawTransaction` |
+| Ver **eventos**/logs emitidos | `contrato.queryFilter(...)` | `eth_getLogs` |
+| Inspecionar uma transação | `tx.wait()` / `provider.getTransactionReceipt` | `eth_getTransactionReceipt` |
+
+Selectors usados nos exemplos de curl (confira você mesmo com
+`ethers.id("get()").slice(0,10)` no console):
+
+| Contrato | Função | Tipo | Selector |
+|---|---|---|---|
+| SimpleStorage | `get()` | leitura | `0x6d4ce63c` |
+| SimpleStorage | `storedValue()` | leitura | `0x6d619daa` |
+| SimpleStorage | `set(uint256)` | escrita | `0x60fe47b1` |
+| SimpleToken | `name()` | leitura | `0x06fdde03` |
+| SimpleToken | `symbol()` | leitura | `0x95d89b41` |
+| SimpleToken | `decimals()` | leitura | `0x313ce567` |
+| SimpleToken | `totalSupply()` | leitura | `0x18160ddd` |
+| SimpleToken | `balanceOf(address)` | leitura | `0x70a08231` |
+| SimpleToken | `transfer(address,uint256)` | escrita | `0xa9059cbb` |
+
+> Nos exemplos, troque `$ADDR` pelo endereço impresso no deploy e
+> `0xSEU_ENDERECO_AQUI` pelo endereço real do contrato.
+
+---
+
+### 6.1 Consultar o node (sem contrato nenhum)
+
+Bom primeiro teste: confirmar que o node responde. Chain id, bloco atual e saldo
+da conta dev.
+
+**Opção A — Hardhat** (console interativo):
 
 ```bash
-CONTRACT=0xENDERECO_DO_SIMPLESTORAGE npm run interact:besu
+npx hardhat console --network besu
+```
+```js
+> (await ethers.provider.getNetwork()).chainId      // 1337n
+> await ethers.provider.getBlockNumber()            // ex.: 12
+> const [conta] = await ethers.getSigners()
+> ethers.formatEther(await ethers.provider.getBalance(conta.address)) + " ETH"
 ```
 
-Isso lê o valor atual, envia uma transação `set(42)` e lê de novo para comprovar
-a mudança na chain.
+**Opção B — curl** (JSON-RPC puro):
 
-## 7. Interagir via curl (JSON-RPC puro)
+```bash
+# chain id (hex; 0x539 = 1337)
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}'
 
-O `npm run interact:besu` é o caminho fácil, mas dá para falar direto com o node
-via `curl`. O JSON-RPC não conhece nomes de função — ele fala em **selectors**
-(os 4 primeiros bytes do `keccak256` da assinatura). Para o `SimpleStorage`:
+# numero do bloco atual
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}'
 
-| Função | Tipo | Selector / calldata |
-|---|---|---|
-| `get()` | leitura | `0x6d4ce63c` |
-| `storedValue()` | leitura | `0x6d619daa` |
-| `set(uint256)` | escrita | `0x60fe47b1` + valor em 32 bytes |
+# saldo da conta dev (resultado em wei, hex)
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"eth_getBalance","params":["0xfe3b557e8fb62b89f4916b721be55ceb828dbd73","latest"],"id":1}'
+```
 
-Nos exemplos, troque `$ADDR` pelo endereço impresso no deploy.
+---
 
-### Ler o valor — `get()` (curl puro)
+### 6.2 Deployar os contratos
 
-Leitura é uma **call**: não cria transação nem gasta gás, vai direto via `eth_call`:
+**Opção A — Hardhat** (o caminho recomendado):
+
+```bash
+npm run deploy:besu        # = npx hardhat run scripts/deploy.js --network besu
+```
+
+Anote os endereços impressos (`SimpleStorage implantado em: 0x...` e
+`SimpleToken implantado em: 0x...`). O script cuida de ABI, bytecode, assinatura
+e espera a confirmação.
+
+**Opção B — curl:** o deploy é uma transação **assinada sem campo `to`**, cujo
+`data` é o *bytecode* compilado. O `curl` não assina nem monta o bytecode, então
+na prática se usa o ethers para preparar e o `eth_sendRawTransaction` para enviar:
+
+```bash
+# monta e assina a tx de criacao a partir do artifact compilado, depois envia via RPC
+RAW=$(node -e "
+const { ethers } = require('ethers');
+const art = require('./artifacts/contracts/SimpleStorage.sol/SimpleStorage.json');
+(async () => {
+  const provider = new ethers.JsonRpcProvider('http://127.0.0.1:8545');
+  const wallet = new ethers.Wallet('0x8f2a55949038a9610f50fb23b5883af3b4ecb3c3bb792cbcefbd1542c692be63', provider);
+  const tx = await wallet.populateTransaction({ data: art.bytecode }); // sem 'to' = criacao
+  process.stdout.write(await wallet.signTransaction(tx));
+})();
+")
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_sendRawTransaction\",\"params\":[\"$RAW\"],\"id\":1}"
+echo
+# o endereco do contrato criado sai no campo "contractAddress" do recibo (ver 6.7)
+```
+
+> Fica claro por que o Hardhat é o padrão para deploy: ele já compila, monta o
+> bytecode e devolve o endereço direto. O curl serve para *entender* que deploy
+> nada mais é do que uma transação especial (sem destinatário).
+
+---
+
+### 6.3 Ler estado — `SimpleStorage.get()` (call, grátis)
+
+Leitura é uma **call**: não cria transação, não gasta gás, roda via `eth_call`.
+
+**Opção A — Hardhat:**
+
+```bash
+CONTRACT=0xSEU_ENDERECO_AQUI npx hardhat console --network besu
+```
+```js
+> const s = await ethers.getContractAt("SimpleStorage", process.env.CONTRACT)
+> (await s.get()).toString()          // ex.: "0"
+> (await s.storedValue()).toString()  // getter automatico da variavel public
+```
+
+**Opção B — curl:**
 
 ```bash
 ADDR=0xSEU_ENDERECO_AQUI
@@ -118,65 +233,43 @@ curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
   --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_call\",\"params\":[{\"to\":\"$ADDR\",\"data\":\"0x6d4ce63c\"},\"latest\"],\"id\":1}"
 ```
 
-A resposta vem em hex (ex.: `"result":"0x...02a"`, onde `0x2a` = 42). Converta com:
+A resposta vem em hex (ex.: `"result":"0x...02a"`). Converta para decimal:
 
 ```bash
-printf "%d\n" 0x2a
+printf "%d\n" 0x2a   # -> 42
 ```
 
-> `storedValue()` (`0x6d619daa`) devolve o mesmo valor — é o getter automático da
-> variável `public`.
+---
 
-### Escrever um valor — `set(42)` (transação assinada)
+### 6.4 Escrever estado — `SimpleStorage.set(42)` (transação)
 
-Escrever **altera o estado**, então exige uma **transação assinada**. O `curl`
-sozinho não assina, e o Besu em dev mode **não guarda a chave privada** (logo
-`eth_sendTransaction` não funciona). O caminho é gerar a transação assinada com
-a chave dev e enviá-la via `eth_sendRawTransaction`.
+Escrever **altera o estado**, então exige uma **transação assinada** (gasta gás,
+mesmo que 0 no dev mode).
 
-O calldata de `set(42)` é o selector + o número em 32 bytes:
-
-```
-0x60fe47b1000000000000000000000000000000000000000000000000000000000000002a
-```
-
-Gere a transação assinada (busca nonce/gás do node automaticamente):
+**Opção A — Hardhat** (script pronto: lê, escreve `set(42)` e lê de novo):
 
 ```bash
-node -e '
-const { ethers } = require("ethers");
-(async () => {
-  const provider = new ethers.JsonRpcProvider("http://127.0.0.1:8545");
-  const wallet = new ethers.Wallet("0x8f2a55949038a9610f50fb23b5883af3b4ecb3c3bb792cbcefbd1542c692be63", provider);
-  const tx = await wallet.populateTransaction({
-    to: "0xSEU_ENDERECO_AQUI",
-    data: "0x60fe47b1" + (42).toString(16).padStart(64, "0"),
-  });
-  console.log(await wallet.signTransaction(tx));
-})();
-'
+CONTRACT=0xSEU_ENDERECO_AQUI npm run interact:besu
 ```
 
-Isso imprime um `0x...` longo (a transação assinada). Envie via curl:
+Ou ao vivo no console:
 
-```bash
-RAW=0x_COLE_AQUI_A_TX_ASSINADA
-curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
-  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_sendRawTransaction\",\"params\":[\"$RAW\"],\"id\":1}"
+```js
+> const tx = await s.set(42)
+> await tx.wait()                    // aguarda o bloco
+> (await s.get()).toString()         // "42"
 ```
 
-A resposta é o **hash** da transação (ex.: `"result":"0x9f8c..."`).
-
-### Exemplo de escrita ponta a ponta (executável de uma vez)
-
-Para não precisar copiar e colar a tx assinada, dá para gerar e enviar tudo num
-fluxo só. Defina o endereço e o valor, assine numa variável e mande via curl:
+**Opção B — curl:** o `curl` não assina, e o Besu dev **não guarda a chave**
+(logo `eth_sendTransaction` não funciona). Gera-se a tx assinada com a chave dev
+e envia-se via `eth_sendRawTransaction`. O calldata é o selector + o número em
+32 bytes. Fluxo completo, ponta a ponta:
 
 ```bash
 ADDR=0xSEU_ENDERECO_AQUI
 VALOR=42
 
-# 1) assina a transacao set(VALOR) e guarda na variavel RAW
+# 1) assina a tx set(VALOR) (busca nonce/gas do node) e guarda em RAW
 RAW=$(node -e "
 const { ethers } = require('ethers');
 (async () => {
@@ -190,7 +283,7 @@ const { ethers } = require('ethers');
 })();
 ")
 
-# 2) envia a transacao assinada (retorna o hash)
+# 2) envia a tx assinada -> retorna o HASH da transacao
 curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
   --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_sendRawTransaction\",\"params\":[\"$RAW\"],\"id\":1}"
 echo
@@ -201,8 +294,149 @@ curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
 echo
 ```
 
-O passo 3 deve retornar o valor escrito em hex (com `VALOR=42`, será `0x...2a`).
-Para gravar outro número, basta mudar a variável `VALOR`.
+O passo 3 retorna o valor escrito em hex (com `VALOR=42`, `0x...2a`). Mude
+`VALOR` para gravar outro número.
+
+---
+
+### 6.5 Ler o token — `SimpleToken` (metadados e saldos)
+
+Todas leituras (`eth_call`), usando o **endereço do SimpleToken**.
+
+**Opção A — Hardhat:**
+
+```bash
+CONTRACT=0xENDERECO_DO_TOKEN npx hardhat console --network besu
+```
+```js
+> const t = await ethers.getContractAt("SimpleToken", process.env.CONTRACT)
+> await t.name()                                   // "Besu Coin"
+> await t.symbol()                                 // "BESU"
+> await t.decimals()                               // 18n
+> ethers.formatUnits(await t.totalSupply(), 18)    // "1000000.0"
+> const [dono] = await ethers.getSigners()
+> ethers.formatUnits(await t.balanceOf(dono.address), 18)  // "1000000.0"
+```
+
+**Opção B — curl** (números são fáceis; strings vêm ABI-encodadas):
+
+```bash
+ADDR=0xENDERECO_DO_TOKEN
+
+# decimals() -> 0x...12 = 18
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_call\",\"params\":[{\"to\":\"$ADDR\",\"data\":\"0x313ce567\"},\"latest\"],\"id\":1}"
+
+# totalSupply() -> hex grande (1000000 * 10^18). Converta com: python3 -c "print(int('0x...',16))"
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_call\",\"params\":[{\"to\":\"$ADDR\",\"data\":\"0x18160ddd\"},\"latest\"],\"id\":1}"
+
+# balanceOf(conta): calldata = selector + endereco (sem 0x) preenchido a 32 bytes (64 hex)
+CONTA=fe3b557e8fb62b89f4916b721be55ceb828dbd73
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_call\",\"params\":[{\"to\":\"$ADDR\",\"data\":\"0x70a08231000000000000000000000000$CONTA\"},\"latest\"],\"id\":1}"
+
+# name() -> string ABI-encodada: offset(32B) + tamanho(32B) + bytes do texto
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_call\",\"params\":[{\"to\":\"$ADDR\",\"data\":\"0x06fdde03\"},\"latest\"],\"id\":1}"
+```
+
+Para decodificar a string do `name()` sem framework (pula offset + tamanho, pega
+os bytes e converte de hex para ASCII):
+
+```bash
+# cole o "result" hex retornado acima em RES:
+RES=0x00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000009426573752043...
+echo "${RES#0x}" | cut -c129- | xxd -r -p | tr -d '\0'   # -> Besu Coin
+```
+
+> Por isso o Hardhat brilha em leituras com tipos ricos (strings, arrays): ele
+> decodifica o ABI automaticamente. O curl entrega o dado cru — ótimo para
+> aprender o formato, trabalhoso para o dia a dia.
+
+---
+
+### 6.6 Transferir tokens — `SimpleToken.transfer(dest, valor)` (transação)
+
+**Opção A — Hardhat:**
+
+```js
+// no console, com `t` do passo 6.5:
+> const dest = "0x627306090abaB3A6e1400e9345bC60c78a8BEf57"
+> const tx = await t.transfer(dest, ethers.parseUnits("10", 18)) // 10 tokens
+> await tx.wait()
+> ethers.formatUnits(await t.balanceOf(dest), 18)                // "10.0"
+```
+
+**Opção B — curl:** calldata = selector + destino (32 bytes) + valor (32 bytes):
+
+```bash
+ADDR=0xENDERECO_DO_TOKEN
+DEST=627306090abaB3A6e1400e9345bC60c78a8BEf57   # sem 0x
+
+RAW=$(node -e "
+const { ethers } = require('ethers');
+(async () => {
+  const provider = new ethers.JsonRpcProvider('http://127.0.0.1:8545');
+  const wallet = new ethers.Wallet('0x8f2a55949038a9610f50fb23b5883af3b4ecb3c3bb792cbcefbd1542c692be63', provider);
+  const dest  = '0x$DEST'.toLowerCase();
+  const valor = ethers.parseUnits('10', 18);                       // 10 tokens
+  const data  = '0xa9059cbb'
+    + dest.slice(2).padStart(64, '0')
+    + valor.toString(16).padStart(64, '0');
+  const tx = await wallet.populateTransaction({ to: '$ADDR', data });
+  process.stdout.write(await wallet.signTransaction(tx));
+})();
+")
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_sendRawTransaction\",\"params\":[\"$RAW\"],\"id\":1}"
+echo
+```
+
+---
+
+### 6.7 Ver eventos e o recibo de uma transação
+
+Toda escrita bem-sucedida gera um **recibo** (status, gás gasto, logs). Nossos
+contratos emitem eventos: `ValueChanged` (SimpleStorage) e `Transfer` (SimpleToken).
+
+**Opção A — Hardhat:**
+
+```js
+// recibo de uma tx (tem .status, .gasUsed e .logs ja decodificados)
+> const rec = await tx.wait()
+> rec.status          // 1 = sucesso, 0 = revertida
+> rec.logs.length
+
+// buscar eventos historicos do contrato
+> const eventos = await s.queryFilter("ValueChanged")
+> eventos.map(e => ({ novoValor: e.args.newValue.toString(), quem: e.args.changedBy }))
+```
+
+**Opção B — curl:**
+
+```bash
+# recibo pelo hash da tx (o hash e o "result" que o sendRawTransaction devolveu)
+HASH=0xHASH_DA_SUA_TX
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getTransactionReceipt\",\"params\":[\"$HASH\"],\"id\":1}"
+# no JSON: "status":"0x1" = sucesso; "logs" traz os eventos; "gasUsed" o gasto.
+
+# buscar logs do evento ValueChanged por topic (topic0 = keccak da assinatura)
+ADDR=0xENDERECO_DO_SIMPLESTORAGE
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getLogs\",\"params\":[{\"address\":\"$ADDR\",\"fromBlock\":\"0x0\",\"toBlock\":\"latest\",\"topics\":[\"0xc53a6612a7428e1fc89cb87169d69d64eaefe94f5b45d43f80f1ad9d7065d2c8\"]}],\"id\":1}"
+```
+
+Topics de evento úteis (topic0 = `keccak256` da assinatura):
+
+| Evento | topic0 |
+|---|---|
+| `ValueChanged(uint256,address)` | `0xc53a6612a7428e1fc89cb87169d69d64eaefe94f5b45d43f80f1ad9d7065d2c8` |
+| `Transfer(address,address,uint256)` | `0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef` |
+
+Como os campos são `indexed`, aparecem em `topics[1..]` de cada log (o valor
+não-indexado, quando houver, vem em `data`).
 
 ## Solução de problemas
 
