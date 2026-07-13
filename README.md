@@ -4,6 +4,19 @@ Projeto didático para **compilar, testar e implantar** smart contracts numa
 blockchain **Hyperledger Besu**. Usa [Hardhat](https://hardhat.org) (framework de
 desenvolvimento) + [ethers.js](https://docs.ethers.org) (biblioteca de interação).
 
+> **Como a rede local funciona (e o que mudou):**
+> - **Consenso QBFT, não mais `--network=dev`.** O modo dev dependia de mineração
+>   PoW, removida no Besu 25.12+. Sem ela, `--network=dev` não produz blocos e o
+>   deploy trava. Agora o node sobe uma rede **QBFT** de 1 validador
+>   (`besu/qbft/`) que sela um bloco a cada 2s. Ver
+>   [Entendendo a rede QBFT](#entendendo-a-rede-qbft-proof-of-authority).
+> - **Deploy salva os endereços.** `npm run deploy:besu` grava os endereços em
+>   `deployments/besu.json`.
+> - **Interact acha o contrato sozinho.** `npm run interact:besu` lê esse arquivo
+>   automaticamente — não precisa mais passar `CONTRACT=0x...` na mão.
+> - **`.env` é carregado via `dotenv`.** Defina `CONTRACT` ali só se quiser forçar
+>   um contrato específico.
+
 ## Estrutura
 
 ```
@@ -12,14 +25,17 @@ BesuTests/
 │   ├── SimpleStorage.sol # guarda/lê um número — conceitos básicos
 │   └── SimpleToken.sol   # token estilo ERC-20 simplificado
 ├── scripts/
-│   ├── deploy.js         # implanta os contratos na rede escolhida
-│   └── interact.js       # lê e escreve num contrato já implantado
+│   ├── deploy.js         # implanta os contratos e SALVA os endereços em deployments/
+│   └── interact.js       # lê/escreve num contrato (descobre o endereço sozinho)
 ├── test/                 # testes (rodam numa EVM em memória, sem Besu ligado)
 │   ├── SimpleStorage.test.js
 │   └── SimpleToken.test.js
 ├── besu/                 # como subir o node Besu (Docker ou binário)
 │   ├── docker-compose.yml
+│   ├── qbft/             # rede QBFT: genesis.json + chave do validador
 │   └── README.md
+├── deployments/          # (gerado) endereços do último deploy, por rede — git-ignored
+├── .env                  # (opcional) variáveis como CONTRACT — carregado via dotenv
 └── hardhat.config.js     # versão do Solidity + redes (hardhat / localhost / besu)
 ```
 
@@ -72,8 +88,16 @@ Com Docker (mais simples):
 docker compose -f besu/docker-compose.yml up
 ```
 
-O node fica disponível em `http://127.0.0.1:8545`. Detalhes e a opção sem Docker
-(binário + Java) estão em [`besu/README.md`](besu/README.md).
+Isso sobe uma rede **QBFT** de 1 validador (produz um bloco a cada 2s). O node
+fica disponível em `http://127.0.0.1:8545`. Confira que os blocos avançam:
+
+```bash
+curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}'
+```
+
+Detalhes da rede QBFT e a opção sem Docker (binário + Java) estão em
+[`besu/README.md`](besu/README.md).
 
 ## 5. Implantar no Besu
 
@@ -83,7 +107,9 @@ Em outro terminal, com o node Besu rodando:
 npm run deploy:besu
 ```
 
-Anote os endereços impressos (ex.: `SimpleStorage implantado em: 0x...`).
+Os endereços implantados são impressos (`SimpleStorage implantado em: 0x...`) e
+**salvos automaticamente** em `deployments/besu.json`, para o `interact` usar em
+seguida sem você precisar copiá-los.
 
 ## 6. Interagir com a rede: **Hardhat vs curl** (lado a lado)
 
@@ -178,9 +204,9 @@ curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
 npm run deploy:besu        # = npx hardhat run scripts/deploy.js --network besu
 ```
 
-Anote os endereços impressos (`SimpleStorage implantado em: 0x...` e
-`SimpleToken implantado em: 0x...`). O script cuida de ABI, bytecode, assinatura
-e espera a confirmação.
+Os endereços impressos (`SimpleStorage implantado em: 0x...` e
+`SimpleToken implantado em: 0x...`) são gravados em `deployments/besu.json`. O
+script cuida de ABI, bytecode, assinatura e espera a confirmação.
 
 **Opção B — curl:** o deploy é uma transação **assinada sem campo `to`**, cujo
 `data` é o *bytecode* compilado. O `curl` não assina nem monta o bytecode, então
@@ -244,13 +270,17 @@ printf "%d\n" 0x2a   # -> 42
 ### 6.4 Escrever estado — `SimpleStorage.set(42)` (transação)
 
 Escrever **altera o estado**, então exige uma **transação assinada** (gasta gás,
-mesmo que 0 no dev mode).
+mesmo que 0 nesta rede, graças a `zeroBaseFee`).
 
 **Opção A — Hardhat** (script pronto: lê, escreve `set(42)` e lê de novo):
 
 ```bash
-CONTRACT=0xSEU_ENDERECO_AQUI npm run interact:besu
+npm run interact:besu
 ```
+
+O script descobre o endereço do `SimpleStorage` automaticamente a partir de
+`deployments/besu.json` (gerado no deploy). Para forçar outro contrato, passe
+`CONTRACT=0x... npm run interact:besu` ou defina `CONTRACT` no `.env`.
 
 Ou ao vivo no console:
 
@@ -260,7 +290,7 @@ Ou ao vivo no console:
 > (await s.get()).toString()         // "42"
 ```
 
-**Opção B — curl:** o `curl` não assina, e o Besu dev **não guarda a chave**
+**Opção B — curl:** o `curl` não assina, e o node **não guarda a chave**
 (logo `eth_sendTransaction` não funciona). Gera-se a tx assinada com a chave dev
 e envia-se via `eth_sendRawTransaction`. O calldata é o selector + o número em
 32 bytes. Fluxo completo, ponta a ponta:
@@ -438,6 +468,49 @@ Topics de evento úteis (topic0 = `keccak256` da assinatura):
 Como os campos são `indexed`, aparecem em `topics[1..]` de cada log (o valor
 não-indexado, quando houver, vem em `data`).
 
+## Entendendo a rede QBFT (Proof of Authority)
+
+**QBFT** (*Quorum Byzantine Fault Tolerance*) é o algoritmo de **consenso** que
+este projeto usa para a rede Besu local. Consenso é como os nodes concordam
+sobre qual é o próximo bloco. QBFT é do tipo **Proof of Authority (PoA)**: em vez
+de "quem tem mais poder computacional" (PoW) ou "quem travou mais moeda" (PoS),
+quem cria blocos é um **conjunto conhecido e autorizado de validadores**.
+
+### Como funciona
+
+- **Validadores.** Um grupo fixo e identificado de nodes tem permissão para
+  propor e validar blocos. Os endereços deles ficam gravados no próprio
+  `genesis.json` (no campo `extraData`). Nesta rede há **1 validador** (a chave
+  em `besu/qbft/key`) — o mínimo para aprender.
+- **Rodízio + votação.** A cada rodada, um validador é o **proponente** do bloco;
+  os demais **votam**. O bloco só é selado quando **mais de 2/3** dos validadores
+  concordam. Daí o nome *Byzantine Fault Tolerance*: a rede continua correta
+  mesmo que até `f` validadores estejam com defeito ou agindo de má-fé, desde que
+  o total seja de pelo menos `3f + 1` (ex.: 4 validadores toleram 1 falho).
+- **Blocos em intervalo fixo.** O parâmetro `blockperiodseconds` (2s aqui)
+  produz um bloco a cada 2 segundos, **mesmo sem transações**. É o que faz o
+  `eth_blockNumber` avançar sozinho e o deploy nunca travar.
+- **Finalidade imediata.** Uma vez que um bloco é selado por QBFT, ele é
+  **definitivo** — não há reorganização de cadeia (*reorg*) nem "confirmações"
+  probabilísticas como no Bitcoin/PoW.
+
+### Por que QBFT em vez de PoW (o antigo `--network=dev`)?
+
+| | PoW (dev mode antigo) | QBFT (agora) |
+|---|---|---|
+| Quem produz blocos | minerador resolve hash | validador autorizado |
+| Custo/energia | alto (mineração) | baixíssimo |
+| Finalidade | probabilística (pode dar reorg) | imediata e definitiva |
+| Blocos vazios | não mina sem trabalho | sela a cada `blockperiodseconds` |
+| Suporte no Besu atual | **removido** (25.12+) | **recomendado** p/ redes privadas |
+
+Como o PoW foi removido do Besu, o `--network=dev` deixou de produzir blocos — e
+o QBFT (proof-of-authority, feito justamente para redes privadas/permissionadas)
+é o substituto natural. Os arquivos e o passo a passo para regenerá-los estão em
+[`besu/README.md`](besu/README.md). Para uma rede QBFT "de verdade", com
+**múltiplos** validadores, veja a
+[documentação oficial](https://besu.hyperledger.org/private-networks/how-to/configure/consensus/qbft).
+
 ## Solução de problemas
 
 ### `HH101: Hardhat was set to use chain id X, but connected to a chain with id Y`
@@ -454,27 +527,27 @@ curl -s -X POST http://127.0.0.1:8545 -H "Content-Type: application/json" \
 ```
 
 O resultado vem em hexadecimal (ex.: `0x539` = `1337`). Ajuste o campo
-`chainId` da rede `besu` em `hardhat.config.js` para esse mesmo valor. Esta
-versão do `besu --network=dev` usa `chainId 1337`.
+`chainId` da rede `besu` em `hardhat.config.js` para esse mesmo valor. O genesis
+QBFT deste projeto (`besu/qbft/genesis.json`) usa `chainId 1337`.
 
 ### `Unknown options: '--miner-enabled', '--miner-coinbase=...'`
 
 Se o container do Besu sai com `code 2` e essa mensagem, é porque o
-**Proof-of-Work foi removido** das versões recentes do Besu — junto com as flags
-`--miner-enabled` e `--miner-coinbase`. Não as use. O `--network=dev` **produz
-blocos automaticamente**, sem nenhuma flag de minerador. O comando do
-`docker-compose.yml` deve ficar enxuto:
+**Proof-of-Work foi removido** a partir do Besu **25.12** — junto com as flags
+`--miner-enabled` e `--miner-coinbase` (o Clique também foi removido em 26.4).
+Não as use.
 
-```yaml
-command:
-  - --network=dev
-  - --min-gas-price=0
-  # + flags de RPC/host (ver besu/docker-compose.yml)
-```
+Só que, sem PoW, o `--network=dev` **não produz mais blocos** (ao contrário do
+que acontecia nas versões antigas). Por isso este projeto **não usa mais o modo
+dev**: ele sobe uma rede **QBFT** (Proof of Authority) de 1 validador, que sela
+os blocos sozinha a cada 2s. Toda a configuração está em `besu/qbft/` e o
+`docker-compose.yml` aponta para ela via `--genesis-file` — veja
+`besu/README.md`.
 
 > ⚠️ Em um Besu pós-merge, `eth_mining` **sempre** retorna `false` (não existe
-> mais mineração PoW), mesmo com os blocos sendo produzidos normalmente. Ou
-> seja, `eth_mining: false` **não** indica problema.
+> mais mineração PoW), mesmo com os blocos sendo produzidos normalmente pelo
+> QBFT. Ou seja, `eth_mining: false` **não** indica problema — confie no
+> `eth_blockNumber` avançando.
 
 ### O deploy trava após mostrar o saldo e não imprime os endereços
 
@@ -528,11 +601,13 @@ removido ou espera por um cliente de consenso / Engine API):
 sudo docker logs besu-dev --tail 80
 ```
 
-**Correção:** trocar a dev network PoW por um consenso que esta versão do Besu
-consiga produzir sozinha (ex.: **QBFT** ou **Clique**, proof-of-authority, que
-selam blocos sem um cliente de consenso externo), ou usar uma imagem do Besu
-anterior à remoção do PoW. *(Esta seção será atualizada com o passo a passo da
-correção assim que o consenso de dev for ajustado neste projeto.)*
+**Correção (já aplicada neste projeto):** trocamos a dev network PoW por uma
+rede **QBFT** (proof-of-authority), que sela blocos sozinha, sem cliente de
+consenso externo e sem PoW. Os arquivos ficam em `besu/qbft/` (`genesis.json` +
+`key` do validador) e o `docker-compose.yml` sobe o node com
+`--genesis-file=/config/genesis.json`. Depois disso, `eth_blockNumber` passa a
+avançar (~1 bloco a cada 2s) e o deploy conclui normalmente. Detalhes e como
+regenerar o genesis: `besu/README.md`.
 
 ### `BAD_DATA` / `could not decode result data (value="0x", ...)` no interact
 

@@ -4,6 +4,14 @@ Você precisa de um node Besu rodando para implantar os contratos. Abaixo, duas
 formas. As duas expõem o JSON-RPC em `http://127.0.0.1:8545`, que é o endereço
 configurado na rede `besu` do `hardhat.config.js`.
 
+> **Por que QBFT e não `--network=dev`?** O antigo modo dev dependia de
+> mineração PoW, **removida a partir do Besu 25.12** (as flags
+> `--miner-enabled`/`--miner-coinbase` deixaram de existir e o Clique também foi
+> removido). Sem PoW, o `--network=dev` não produz blocos e o deploy trava para
+> sempre. Por isso esta rede usa **QBFT** (Proof of Authority) com 1 validador,
+> que produz um bloco a cada 2s. Os arquivos estão em `besu/qbft/` (veja a
+> última seção sobre como regenerá-los).
+
 ## Opção A — Docker (mais simples)
 
 ### Instalar o Docker (Ubuntu 24.04 "Noble")
@@ -58,25 +66,30 @@ docker compose -f besu/docker-compose.yml down
 
 1. Instale o Java 21+ (`java -version`).
 2. Baixe o Besu em https://github.com/hyperledger/besu/releases e descompacte.
-3. Rode o modo dev:
+3. Rode apontando para o genesis QBFT deste repositório (a partir da raiz do
+   projeto):
 
 ```bash
 besu \
-  --network=dev \
+  --genesis-file=besu/qbft/genesis.json \
+  --node-private-key-file=besu/qbft/key \
   --min-gas-price=0 \
   --rpc-http-enabled \
   --rpc-http-host=0.0.0.0 \
   --rpc-http-cors-origins=all \
-  --rpc-http-api=ETH,NET,WEB3,ADMIN,TXPOOL,DEBUG \
+  --rpc-http-api=ETH,NET,WEB3,ADMIN,TXPOOL,DEBUG,QBFT \
   --host-allowlist="*"
 ```
 
-## Conta de teste já financiada (modo dev)
+## Conta de teste já financiada
 
 - Endereço: `0xfe3b557e8fb62b89f4916b721be55ceb828dbd73`
 - Chave privada: `0x8f2a55949038a9610f50fb23b5883af3b4ecb3c3bb792cbcefbd1542c692be63`
 
 > ⚠️ Chave PÚBLICA de testes. Nunca use em produção / com fundos reais.
+
+Essa conta vem pré-financiada no `besu/qbft/genesis.json` (campo `alloc`) e é a
+que o `hardhat.config.js` usa para assinar os deploys.
 
 ## Verificar se o node está no ar
 
@@ -86,8 +99,31 @@ curl -s -X POST http://127.0.0.1:8545 \
   --data '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}'
 ```
 
-## Próximo passo: rede privada com genesis próprio
+## Os arquivos QBFT (`besu/qbft/`)
 
-O modo dev é ótimo para aprender. Para uma rede privada "de verdade"
-(com consenso QBFT/IBFT, validadores e `genesis.json` customizado), veja a
-documentação oficial: https://besu.hyperledger.org/private-networks
+- `genesis.json` — configuração da chain (chainId 1337, `blockperiodseconds: 2`,
+  `zeroBaseFee: true`, conta pré-financiada e o `extraData` que registra o
+  validador).
+- `key` — chave privada do único validador; o node assina os blocos com ela.
+- `qbftConfigFile.json` — arquivo de entrada usado para **gerar** os dois acima.
+
+Para regenerar do zero (por exemplo, para trocar a chave do validador):
+
+```bash
+cd besu/qbft
+docker run --rm -v "$PWD":/qbft --entrypoint besu hyperledger/besu:latest \
+  operator generate-blockchain-config \
+  --config-file=/qbft/qbftConfigFile.json \
+  --to=/qbft/networkFiles \
+  --private-key-file-name=key
+# copie networkFiles/genesis.json e networkFiles/keys/<addr>/key para besu/qbft/
+```
+
+> ⚠️ O `key` do validador está no repositório só por conveniência didática
+> (rede local descartável), assim como a chave da conta dev. Nunca faça isso
+> numa rede real.
+
+## Saber mais sobre redes privadas
+
+Para uma rede QBFT com **múltiplos** validadores, bootnodes e permissionamento,
+veja a documentação oficial: https://besu.hyperledger.org/private-networks

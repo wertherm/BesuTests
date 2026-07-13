@@ -1,8 +1,16 @@
-# Sobe um node Hyperledger Besu em MODO DEV (uma blockchain nova, local).
-# Caracteristicas do modo dev:
-#   - mineracao instantanea (cada transacao vira um bloco) — exige --miner-enabled
-#   - gas gratis (--min-gas-price=0)
-#   - uma conta de teste ja pre-financiada (ver chave em hardhat.config.js)
+# Sobe um node Hyperledger Besu numa rede QBFT local de 1 validador.
+#
+# Por que QBFT e nao mais --network=dev?
+#   O modo dev do Besu dependia de mineracao PoW, que foi REMOVIDA a partir do
+#   Besu 25.12 (flags --miner-enabled/--miner-coinbase deixaram de existir e o
+#   Clique tambem foi removido). Sem PoW, o --network=dev nao produz blocos e o
+#   deploy trava. QBFT (Proof of Authority) e o consenso recomendado hoje para
+#   redes privadas e produz blocos em intervalo fixo (blockperiodseconds).
+#
+# Caracteristicas desta rede (ver besu/qbft/genesis.json):
+#   - 1 validador (a chave em besu/qbft/key), bloco a cada 2s
+#   - gas gratis: zeroBaseFee=true no genesis + --min-gas-price=0
+#   - conta de teste ja pre-financiada (mesma chave de hardhat.config.js)
 #   - chainId = 1337
 #
 # Pre-requisito: Docker instalado.
@@ -15,14 +23,20 @@ services:
     ports:
       - "8545:8545" # JSON-RPC HTTP (e o que o Hardhat usa)
       - "8546:8546" # JSON-RPC WebSocket
+    volumes:
+      # Monta o genesis QBFT e a chave privada do validador (somente leitura).
+      - ./qbft/genesis.json:/config/genesis.json:ro
+      - ./qbft/key:/config/key:ro
     command:
-      - --network=dev
+      - --genesis-file=/config/genesis.json
+      # Chave privada do node = a do unico validador, para ele assinar os blocos.
+      - --node-private-key-file=/config/key
       - --min-gas-price=0
       - --rpc-http-enabled
       - --rpc-http-host=0.0.0.0
       - --rpc-http-port=8545
       - --rpc-http-cors-origins=all
-      - --rpc-http-api=ETH,NET,WEB3,ADMIN,TXPOOL,DEBUG
+      - --rpc-http-api=ETH,NET,WEB3,ADMIN,TXPOOL,DEBUG,QBFT
       - --host-allowlist=*
       - --rpc-ws-enabled
       - --rpc-ws-host=0.0.0.0

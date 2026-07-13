@@ -2,17 +2,36 @@
 //
 // Como rodar (passe o endereco do contrato na variavel CONTRACT):
 //   CONTRACT=0xSEU_ENDERECO npx hardhat run scripts/interact.js --network besu
+//
+// Se a variavel CONTRACT nao for definida, o script usa automaticamente o
+// endereco salvo em deployments/<rede>.json pelo ultimo deploy.
 const hre = require("hardhat");
+const fs = require("fs");
+const path = require("path");
 
 async function main() {
-  // PASSO 1 - Le o endereco do contrato a partir da variavel de ambiente.
-  const address = process.env.CONTRACT;
+  // PASSO 1 - Descobre o endereco do contrato.
+  // Preferencia: variavel de ambiente CONTRACT; senao, o arquivo de deployment.
+  let address = process.env.CONTRACT;
+  if (!address) {
+    const deploymentFile = path.join(
+      __dirname,
+      "..",
+      "deployments",
+      `${hre.network.name}.json`
+    );
+    if (fs.existsSync(deploymentFile)) {
+      address = JSON.parse(fs.readFileSync(deploymentFile, "utf8")).SimpleStorage;
+    }
+  }
   if (!address) {
     throw new Error(
-      "Defina a variavel CONTRACT com o endereco do SimpleStorage. " +
-        "Ex: CONTRACT=0x... npx hardhat run scripts/interact.js --network besu"
+      "Nenhum endereco de SimpleStorage encontrado. " +
+        `Rode o deploy primeiro (npm run deploy:${hre.network.name}) ` +
+        "ou defina a variavel CONTRACT. Ex: CONTRACT=0x... npm run interact:besu"
     );
   }
+  console.log("Contrato ........:", address);
 
   // PASSO 2 - Conecta-se ao contrato ja existente (usa o ABI do SimpleStorage).
   const simpleStorage = await hre.ethers.getContractAt("SimpleStorage", address);

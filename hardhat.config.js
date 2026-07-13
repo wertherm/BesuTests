@@ -1,6 +1,8 @@
 // Configuracao central do Hardhat: versao do Solidity + redes disponiveis.
 // O toolbox traz junto: ethers.js v6, Chai (asserts de teste), Mocha, etc.
 require("@nomicfoundation/hardhat-toolbox");
+// Carrega variaveis do arquivo .env para process.env (ex: CONTRACT=0x...).
+require("dotenv").config();
 
 // Chave privada da conta "dev" embutida no modo --network=dev do Besu.
 // ATENCAO: e uma chave PUBLICA, so para testes locais. NUNCA use em producao.

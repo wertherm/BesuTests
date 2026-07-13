@@ -6,6 +6,8 @@
 //
 // O Hardhat injeta o objeto `hre` (Hardhat Runtime Environment), que contem o `ethers`.
 const hre = require("hardhat");
+const fs = require("fs");
+const path = require("path");
 
 async function main() {
   // PASSO 1 - Descobre a conta que vai ASSINAR e PAGAR o deploy.
@@ -33,9 +35,22 @@ async function main() {
   const tokenAddr = await token.getAddress();
   console.log("SimpleToken  implantado em:", tokenAddr);
 
-  // PASSO 5 - Dica para o proximo passo (interacao).
+  // PASSO 5 - Salva os enderecos implantados em deployments/<rede>.json.
+  // Assim o interact.js consegue descobrir o contrato sozinho, sem precisar
+  // que voce copie e cole o endereco na variavel CONTRACT.
+  const deploymentsDir = path.join(__dirname, "..", "deployments");
+  fs.mkdirSync(deploymentsDir, { recursive: true });
+  const deploymentFile = path.join(deploymentsDir, `${hre.network.name}.json`);
+  fs.writeFileSync(
+    deploymentFile,
+    JSON.stringify({ SimpleStorage: storageAddr, SimpleToken: tokenAddr }, null, 2)
+  );
+  console.log("\nEnderecos salvos em:", path.relative(process.cwd(), deploymentFile));
+
+  // PASSO 6 - Dica para o proximo passo (interacao).
   console.log("\nProximo passo - interagir com o SimpleStorage:");
-  console.log(`  CONTRACT=${storageAddr} npx hardhat run scripts/interact.js --network ${hre.network.name}`);
+  console.log(`  npm run interact:besu`);
+  console.log(`  (ou, para um endereco especifico: CONTRACT=${storageAddr} npm run interact:besu)`);
 }
 
 // Padrao recomendado de tratamento de erro para scripts assincronos.
